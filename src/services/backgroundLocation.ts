@@ -35,7 +35,7 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error }: any) => {
     return;
   }
   if (data?.locations && data.locations.length > 0) {
-    const loc = data.locations[0];
+    const loc = data.locations[data.locations.length - 1];
     await sendLocationPing(loc.coords.latitude, loc.coords.longitude);
   }
 });
@@ -50,21 +50,19 @@ export async function startBackgroundLocationTracking(deliveryId: string, token:
   await SecureStore.setItemAsync('driver_jwt', token);
   await SecureStore.setItemAsync('ms4_base_url', ms4Url);
 
-  // Enviar primera coordenada inmediata al pulsar Comenzar Viaje
   try {
-    const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+    const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
     await sendLocationPing(current.coords.latitude, current.coords.longitude);
   } catch {
-    // Continuar con el suscripción continua si el primer fix tarda
+    // Continuar con suscripción continua
   }
 
-  // Suscripción en primer plano (garantiza envío cada 8s incluso si Android bloquea background task)
   if (!foregroundSubscription) {
     foregroundSubscription = await Location.watchPositionAsync(
       {
-        accuracy: Location.Accuracy.High,
-        timeInterval: 8000,
-        distanceInterval: 5,
+        accuracy: Location.Accuracy.Highest,
+        timeInterval: 4000,
+        distanceInterval: 2,
       },
       (loc) => {
         void sendLocationPing(loc.coords.latitude, loc.coords.longitude);
@@ -72,27 +70,30 @@ export async function startBackgroundLocationTracking(deliveryId: string, token:
     );
   }
 
-  // Intentar registrar tarea en segundo plano como refuerzo sin bloquear si el SO la restringe
   try {
     const { status: background } = await Location.requestBackgroundPermissionsAsync();
     if (background === 'granted') {
       const isRegistered = await TaskManager.isTaskRegisteredAsync(LOCATION_TASK_NAME);
-      if (!isRegistered) {
-        await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
-          accuracy: Location.Accuracy.High,
-          timeInterval: 8000,
-          distanceInterval: 5,
-          showsBackgroundLocationIndicator: true,
-          foregroundService: {
-            notificationTitle: 'Ruta de Entrega Activa',
-            notificationBody: 'Transmitiendo posición GPS al cliente cada 8 segundos',
-            notificationColor: '#D84E12',
-          },
-        });
+      if (isRegistered) {
+        await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
       }
+      await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
+        accuracy: Location.Accuracy.Highest,
+        timeInterval: 4000,
+        distanceInterval: 2,
+        deferredUpdatesInterval: 0,
+        deferredUpdatesDistance: 0,
+        pausesUpdatesAutomatically: false,
+        showsBackgroundLocationIndicator: true,
+        foregroundService: {
+          notificationTitle: 'Ruta de Entrega Activa',
+          notificationBody: 'Transmitiendo ubicación en vivo cada 4s',
+          notificationColor: '#D84E12',
+        },
+      });
     }
   } catch {
-    // En Expo Go o dispositivos restringidos opera con foregroundSubscription
+    // Fallback automático a foregroundSubscription
   }
 }
 
@@ -107,7 +108,7 @@ export async function stopBackgroundLocationTracking() {
       await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME);
     }
   } catch {
-    // ignorar si no estaba registrada
+    // ignorar
   }
   await SecureStore.deleteItemAsync('active_delivery_id');
 }

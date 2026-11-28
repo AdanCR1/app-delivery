@@ -1,3 +1,4 @@
+import './src/services/backgroundLocation';
 import React from 'react';
 import { View, ActivityIndicator, StyleSheet } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
