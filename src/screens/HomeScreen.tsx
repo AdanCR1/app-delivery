@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -26,9 +26,49 @@ export default function HomeScreen() {
   const [pairingCode, setPairingCode] = useState('');
   const [activeDelivery, setActiveDelivery] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
+  const [restoring, setRestoring] = useState(true);
   const [inTransit, setInTransit] = useState(false);
 
-  // 1. Vincular entrega enviando ÚNICAMENTE el código de 6 caracteres
+  // Al iniciar o volver a abrir la app, recuperar entrega activa desde MS4
+  useEffect(() => {
+    let cancelled = false;
+
+    async function restoreActiveDelivery() {
+      if (!token) {
+        setRestoring(false);
+        return;
+      }
+      try {
+        const listRes = await fetchWithAuth('/api/drivers/deliveries', token);
+        const list = Array.isArray(listRes?.data) ? listRes.data : [];
+        const current = list.find((d: any) => d.status === 'ASSIGNED' || d.status === 'IN_TRANSIT');
+
+        if (!cancelled && current) {
+          const detailRes = await fetchWithAuth(`/api/deliveries/${current.id}`, token).catch(() => null);
+          const fullDelivery = detailRes?.data || current;
+          setActiveDelivery(fullDelivery);
+
+          if (fullDelivery.status === 'IN_TRANSIT') {
+            setInTransit(true);
+            await startBackgroundLocationTracking(fullDelivery.id, token, MS4_LOGISTICS_URL).catch(() => {});
+          }
+        }
+      } catch (err: any) {
+        if (!cancelled && /no autorizado|token|jwt|expir/i.test(err?.message || '')) {
+          await stopBackgroundLocationTracking();
+          logout();
+        }
+      } finally {
+        if (!cancelled) setRestoring(false);
+      }
+    }
+
+    void restoreActiveDelivery();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
   const handleClaimDelivery = async () => {
     const cleanCode = pairingCode.trim().toUpperCase();
     if (cleanCode.length !== 6) {
@@ -44,19 +84,22 @@ export default function HomeScreen() {
       });
 
       if (res.success && res.data) {
-        // Consultar los datos de entrega/cliente
         const detailRes = await fetchWithAuth(`/api/deliveries/${res.data.id}`, token!).catch(() => null);
-        setActiveDelivery(detailRes?.data || res.data);
+        setActiveDelivery({ ...res.data, ...(detailRes?.data || {}) });
         Alert.alert('Pedido Asignado', 'Has aceptado la entrega correctamente.');
       }
     } catch (err: any) {
+      if (/no autorizado|token|jwt|expir/i.test(err?.message || '')) {
+        Alert.alert('Sesión expirada', 'Vuelve a iniciar sesión para continuar.');
+        logout();
+        return;
+      }
       Alert.alert('Error', err.message || 'Código no válido o asignado a otro conductor');
     } finally {
       setLoading(false);
     }
   };
 
-  // 2. Comenzar viaje (pasa a IN_TRANSIT e inicia GPS)
   const handleStartTrip = async () => {
     setLoading(true);
     try {
@@ -67,25 +110,23 @@ export default function HomeScreen() {
 
       await startBackgroundLocationTracking(activeDelivery.id, token!, MS4_LOGISTICS_URL);
       setInTransit(true);
-      Alert.alert('En Ruta', 'Transmisión GPS en segundo plano activa cada 8 segundos.');
+      Alert.alert('En Ruta', 'Transmisión GPS activa cada 8 segundos.');
     } catch (err: any) {
-      Alert.alert('Error', err.message);
+      Alert.alert('Error de GPS o Logística', err.message);
     } finally {
       setLoading(false);
     }
   };
 
-  // 3. Abrir Google Maps
   const handleOpenGoogleMaps = () => {
-    const lat = activeDelivery?.dropoff_lat || activeDelivery?.address_lat || -19.043;
-    const lng = activeDelivery?.dropoff_lng || activeDelivery?.address_lng || -65.259;
+    const lat = activeDelivery?.dropoff_lat || activeDelivery?.address_lat || -19.0431;
+    const lng = activeDelivery?.dropoff_lng || activeDelivery?.address_lng || -65.2592;
     const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
     Linking.openURL(url).catch(() => Alert.alert('Error', 'No se pudo abrir Google Maps'));
   };
 
-  // 4. Contactar al cliente
   const handleContactCustomer = () => {
-    const phone = activeDelivery?.driver_phone || activeDelivery?.customer_phone;
+    const phone = activeDelivery?.customer_phone || activeDelivery?.driver_phone;
     if (phone) {
       Linking.openURL(`https://wa.me/591${phone}`);
     } else {
@@ -93,7 +134,6 @@ export default function HomeScreen() {
     }
   };
 
-  // 5. Finalizar viaje: DELIVERED
   const handleCompleteDelivery = () => {
     Alert.alert('Confirmar Entrega', '¿Confirmas que entregaste el paquete al cliente?', [
       { text: 'Cancelar', style: 'cancel' },
@@ -129,7 +169,13 @@ export default function HomeScreen() {
           <Text style={styles.driverRole}>Repartidor Activo</Text>
           <Text style={styles.driverName}>{driverUser?.full_name || 'Unidad de Entrega'}</Text>
         </View>
-        <TouchableOpacity style={styles.logoutBtn} onPress={logout}>
+        <TouchableOpacity
+          style={styles.logoutBtn}
+          onPress={async () => {
+            await stopBackgroundLocationTracking();
+            logout();
+          }}
+        >
           <MaterialCommunityIcons name="logout" size={20} color={Colors.danger} />
         </TouchableOpacity>
       </View>
@@ -145,8 +191,12 @@ export default function HomeScreen() {
         </Text>
       </View>
 
-      {!activeDelivery ? (
-        /* Tarjeta con UN SOLO campo para el código */
+      {restoring ? (
+        <View style={styles.card}>
+          <ActivityIndicator color={Colors.gradientEnd} size="large" />
+          <Text style={[styles.cardDescription, { marginTop: 12 }]}>Verificando entregas activas...</Text>
+        </View>
+      ) : !activeDelivery ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Aceptar Nueva Entrega</Text>
           <Text style={styles.cardDescription}>
@@ -183,16 +233,15 @@ export default function HomeScreen() {
           </TouchableOpacity>
         </View>
       ) : (
-        /* Detalle del Pedido */
         <View style={styles.activeCard}>
           <View style={styles.cardHeader}>
-            <Text style={styles.activeBadge}>PEDIDO EN RUTA</Text>
+            <Text style={styles.activeBadge}>{inTransit ? 'EN CAMINO' : 'PEDIDO ASIGNADO'}</Text>
             <Text style={styles.deliveryIdText}>#{activeDelivery.id?.slice(0, 8)}</Text>
           </View>
 
           <Text style={styles.customerName}>{activeDelivery.customer_name || 'Cliente MarketCloud'}</Text>
           <Text style={styles.addressText}>
-            {activeDelivery.address_line || 'Dirección acordada de entrega'}
+            {activeDelivery.address_line || 'Destino fijado en mapa'}
           </Text>
 
           <View style={styles.actionRow}>
