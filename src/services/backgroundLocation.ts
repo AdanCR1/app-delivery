@@ -4,13 +4,18 @@ import * as SecureStore from 'expo-secure-store';
 
 export const LOCATION_TASK_NAME = 'SOLARI_BACKGROUND_LOCATION_TASK';
 let foregroundSubscription: Location.LocationSubscription | null = null;
+let lastSentAt = 0;
 
-async function sendLocationPing(latitude: number, longitude: number) {
+async function sendLocationPing(latitude: number, longitude: number, force = false) {
+  const now = Date.now();
+  if (!force && now - lastSentAt < 3500) return;
+
   const token = await SecureStore.getItemAsync('driver_jwt');
   const deliveryId = await SecureStore.getItemAsync('active_delivery_id');
   const ms4Url = await SecureStore.getItemAsync('ms4_base_url');
 
   if (!token || !deliveryId || !ms4Url) return;
+  lastSentAt = now;
 
   try {
     await fetch(`${ms4Url.replace(/\/$/, '')}/api/deliveries/${deliveryId}/location`, {
@@ -52,7 +57,7 @@ export async function startBackgroundLocationTracking(deliveryId: string, token:
 
   try {
     const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
-    await sendLocationPing(current.coords.latitude, current.coords.longitude);
+    await sendLocationPing(current.coords.latitude, current.coords.longitude, true);
   } catch {
     // Continuar con suscripción continua
   }
@@ -62,7 +67,7 @@ export async function startBackgroundLocationTracking(deliveryId: string, token:
       {
         accuracy: Location.Accuracy.Highest,
         timeInterval: 4000,
-        distanceInterval: 2,
+        distanceInterval: 0,
       },
       (loc) => {
         void sendLocationPing(loc.coords.latitude, loc.coords.longitude);
@@ -80,7 +85,7 @@ export async function startBackgroundLocationTracking(deliveryId: string, token:
       await Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
         accuracy: Location.Accuracy.Highest,
         timeInterval: 4000,
-        distanceInterval: 2,
+        distanceInterval: 0,
         deferredUpdatesInterval: 0,
         deferredUpdatesDistance: 0,
         pausesUpdatesAutomatically: false,
@@ -98,6 +103,7 @@ export async function startBackgroundLocationTracking(deliveryId: string, token:
 }
 
 export async function stopBackgroundLocationTracking() {
+  lastSentAt = 0;
   if (foregroundSubscription) {
     foregroundSubscription.remove();
     foregroundSubscription = null;

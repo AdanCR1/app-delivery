@@ -110,7 +110,7 @@ export default function HomeScreen() {
 
       await startBackgroundLocationTracking(activeDelivery.id, token!, MS4_LOGISTICS_URL);
       setInTransit(true);
-      Alert.alert('En Ruta', 'Transmisión GPS activa cada 8 segundos.');
+      Alert.alert('En Ruta', 'Transmisión GPS activa cada 4 segundos.');
     } catch (err: any) {
       Alert.alert('Error de GPS o Logística', err.message);
     } finally {
@@ -187,7 +187,7 @@ export default function HomeScreen() {
           color={inTransit ? Colors.activeGps : Colors.textSecondary}
         />
         <Text style={[styles.statusText, { color: inTransit ? Colors.activeGps : Colors.textSecondary }]}>
-          {inTransit ? 'GPS Activo (Transmisión cada 8s)' : 'GPS en Espera'}
+          {inTransit ? 'GPS Activo (Transmisión cada 4s)' : 'GPS en Espera'}
         </Text>
       </View>
 
